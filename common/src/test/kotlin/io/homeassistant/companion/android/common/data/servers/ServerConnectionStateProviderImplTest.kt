@@ -1,10 +1,13 @@
 package io.homeassistant.companion.android.common.data.servers
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import androidx.core.content.ContextCompat
+import io.homeassistant.companion.android.common.data.network.LocationStateObserver
+import io.homeassistant.companion.android.common.data.network.LocationStateObserverImpl
 import io.homeassistant.companion.android.common.data.network.NetworkChangeObserver
 import io.homeassistant.companion.android.common.data.network.NetworkHelper
 import io.homeassistant.companion.android.common.data.network.WifiHelper
@@ -21,8 +24,13 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -37,6 +45,7 @@ import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.NullAndEmptySource
 import org.junit.jupiter.params.provider.ValueSource
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(ConsoleLogExtension::class)
 class ServerConnectionStateProviderImplTest {
     private val context: Context = mockk(relaxed = true)
@@ -45,6 +54,7 @@ class ServerConnectionStateProviderImplTest {
     private val serverManager: ServerManager = mockk()
     private val serverDao: ServerDao = mockk()
     private val networkChangeObserver: NetworkChangeObserver = mockk(relaxed = true)
+    private val locationStateObserver: LocationStateObserver = mockk(relaxed = true)
     private val locationManager: LocationManager = mockk()
 
     private val serverId = 1
@@ -73,6 +83,7 @@ class ServerConnectionStateProviderImplTest {
         internalVpn: Boolean? = null,
         prioritizeInternal: Boolean = false,
         allowInsecureConnection: Boolean? = null,
+        locationStateObserver: LocationStateObserver = this.locationStateObserver,
     ): ServerConnectionStateProviderImpl {
         val connection = ServerConnectionInfo(
             externalUrl = externalUrl,
@@ -108,6 +119,7 @@ class ServerConnectionStateProviderImplTest {
             wifiHelper = wifiHelper,
             networkHelper = networkHelper,
             networkChangeObserver = networkChangeObserver,
+            locationStateObserver = locationStateObserver,
             serverId = serverId,
         )
     }
@@ -827,6 +839,52 @@ class ServerConnectionStateProviderImplTest {
 
             assertTrue(result is UrlState.HasUrl)
             assertEquals("https://cloud.example.com/", (result as UrlState.HasUrl).url?.toString())
+        }
+
+        @Test
+        fun `Given multiple concurrent urlFlow collectors when subscribing then the PROVIDERS_CHANGED receiver is shared`() = runTest {
+            // Regression test for receiver leak that crashed the app with
+            // "Too many receivers, total of 1000" — observeLocationState was
+            // registering one BroadcastReceiver per subscriber. The location
+            // observer is now a singleton that shares the receiver across
+            // subscribers via SharedFlow (mirrors NetworkChangeObserver).
+            //
+            // We use a real LocationStateObserverImpl with an UnconfinedTestDispatcher
+            // so the shareIn upstream runs synchronously under runCurrent().
+            val realLocationObserver = LocationStateObserverImpl(
+                context,
+                CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+            )
+            val provider = createServerConnectionStateProvider(
+                externalUrl = "https://external.example.com",
+                locationStateObserver = realLocationObserver,
+            )
+            every { serverDao.getFlow(serverId) } returns flowOf(null)
+
+            // LocationStateObserverImpl is the only path in this provider that
+            // calls ContextCompat.registerReceiver; networkChangeObserver is mocked.
+            // We can't inspect the IntentFilter (android stubs return defaults in
+            // unit tests), so we count all 4-arg registerReceiver calls.
+            val locationReceivers = mutableListOf<BroadcastReceiver>()
+            every {
+                ContextCompat.registerReceiver(any(), any(), any(), any<Int>())
+            } answers {
+                locationReceivers += secondArg<BroadcastReceiver>()
+                null
+            }
+
+            val collectorCount = 5
+            repeat(collectorCount) {
+                backgroundScope.launch { provider.urlFlow().collect {} }
+            }
+            runCurrent()
+
+            assertEquals(
+                1,
+                locationReceivers.size,
+                "Expected exactly 1 PROVIDERS_CHANGED receiver shared across " +
+                    "$collectorCount subscribers, got ${locationReceivers.size}",
+            )
         }
     }
 }

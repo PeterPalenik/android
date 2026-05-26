@@ -1,16 +1,13 @@
 package io.homeassistant.companion.android.common.data.servers
 
 import android.Manifest
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.location.LocationManager
 import androidx.core.content.ContextCompat
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.homeassistant.companion.android.common.data.network.LocationStateObserver
 import io.homeassistant.companion.android.common.data.network.NetworkChangeObserver
 import io.homeassistant.companion.android.common.data.network.NetworkHelper
 import io.homeassistant.companion.android.common.data.network.WifiHelper
@@ -18,9 +15,7 @@ import io.homeassistant.companion.android.common.util.DisabledLocationHandler
 import io.homeassistant.companion.android.database.server.ServerConnectionInfo
 import io.homeassistant.companion.android.database.server.ServerDao
 import java.net.URL
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -36,6 +31,7 @@ class ServerConnectionStateProviderImpl @AssistedInject constructor(
     private val wifiHelper: WifiHelper,
     private val networkHelper: NetworkHelper,
     private val networkChangeObserver: NetworkChangeObserver,
+    private val locationStateObserver: LocationStateObserver,
     @Assisted private val serverId: Int,
 ) : ServerConnectionStateProvider {
 
@@ -151,7 +147,7 @@ class ServerConnectionStateProviderImpl @AssistedInject constructor(
     override fun urlFlow(isInternalOverride: ((ServerConnectionInfo) -> Boolean)?): Flow<UrlState> {
         return merge(
             flowOf(Unit), // Used to trigger a getUrl
-            observeLocationState(),
+            locationStateObserver.observeLocationState,
             networkChangeObserver.observerNetworkChange,
             observeConnectionInfoChanges(),
         ).map {
@@ -184,29 +180,6 @@ class ServerConnectionStateProviderImpl @AssistedInject constructor(
         return serverDao.getFlow(serverId)
             .mapNotNull { it?.connection }
             .distinctUntilChanged()
-    }
-
-    // If permission is denied to the app then the process restart so initial state is going to be updated
-    private fun observeLocationState(): Flow<Unit> = callbackFlow {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                trySend(Unit)
-            }
-        }
-
-        ContextCompat.registerReceiver(
-            context,
-            receiver,
-            IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-
-        // Emit initial state
-        trySend(Unit)
-
-        awaitClose {
-            context.unregisterReceiver(receiver)
-        }
     }
 }
 
