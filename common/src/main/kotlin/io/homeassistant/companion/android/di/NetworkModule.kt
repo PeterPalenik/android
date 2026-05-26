@@ -10,6 +10,8 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import io.homeassistant.companion.android.common.data.network.LocationStateObserver
+import io.homeassistant.companion.android.common.data.network.LocationStateObserverImpl
 import io.homeassistant.companion.android.common.data.network.NetworkChangeObserver
 import io.homeassistant.companion.android.common.data.network.NetworkChangeObserverImpl
 import io.homeassistant.companion.android.common.data.network.NetworkHelper
@@ -49,6 +51,10 @@ internal abstract class NetworkModule {
     @Binds
     @Singleton
     abstract fun bindNetworkChangeObserver(networkChangeObserver: NetworkChangeObserverImpl): NetworkChangeObserver
+
+    @Binds
+    @Singleton
+    abstract fun bindLocationStateObserver(locationStateObserver: LocationStateObserverImpl): LocationStateObserver
 
     @Binds
     @Singleton
